@@ -138,15 +138,28 @@ def cmd_restore(args) -> int:
     return 0
 
 
+def _tally(root: Path) -> tuple[int, int]:
+    """(session count, bytes) — a session's size includes its subagent transcripts."""
+    sessions, total = 0, 0
+    for path in root.glob("*/*.jsonl"):
+        if "memory" in path.parts[len(root.parts):-1]:
+            continue
+        sessions += 1
+        total += path.stat().st_size
+        sidecar = path.with_suffix("")
+        if sidecar.is_dir():
+            total += sum(c.stat().st_size for c in sidecar.rglob("*.jsonl"))
+    return sessions, total
+
+
 def cmd_status(args) -> int:
     projects_root, archive_root = Path(args.projects), Path(args.archive)
     live = list(projects_root.glob("*/*.jsonl"))
-    live_bytes = sum(p.stat().st_size for p in live)
-    print(f"live:     {len(live):>5} sessions  {live_bytes / 1e9:.2f} GB  {projects_root}")
+    n_live, live_bytes = _tally(projects_root)
+    print(f"live:     {n_live:>5} sessions  {live_bytes / 1e9:.2f} GB  {projects_root}")
     if archive_root.exists():
-        arch = list(archive_root.glob("*/*.jsonl"))
-        arch_bytes = sum(p.stat().st_size for p in arch)
-        print(f"archived: {len(arch):>5} sessions  {arch_bytes / 1e9:.2f} GB  {archive_root}")
+        n_arch, arch_bytes = _tally(archive_root)
+        print(f"archived: {n_arch:>5} sessions  {arch_bytes / 1e9:.2f} GB  {archive_root}")
     else:
         print("archived:     0 sessions  (nothing archived yet)")
 
