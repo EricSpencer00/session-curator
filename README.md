@@ -12,6 +12,11 @@ cannot be recreated by re-explaining the problem to a fresh session.
 This tool separates the two. Sessions move to `~/.claude/projects-archive/`, never to the
 trash, and a manifest records every move so any of them can come back.
 
+Don't want to trust this code? [`prompt.md`](prompt.md) is the full build specification —
+requirements, the undocumented on-disk format with commands to verify each claim, the
+decision rules, and the traps that were bugs first. Hand it to a fresh agent and rebuild
+the tool yourself.
+
 ## How a session gets decided
 
 Deterministic rules run first. They are cheap, they are auditable, and they settle most
