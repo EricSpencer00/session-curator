@@ -1,0 +1,279 @@
+import json
+import os
+import time
+from pathlib import Path
+
+import pytest
+
+from session_curator import archive as archive_mod
+from session_curator import rules
+from session_curator.cli import main
+from session_curator.digest import build_digest
+
+
+def write_session(root: Path, project: str, session_id: str, records, age_days=0.0):
+    d = root / project
+    d.mkdir(parents=True, exist_ok=True)
+    path = d / f"{session_id}.jsonl"
+    path.write_text("\n".join(json.dumps(r) for r in records) + "\n")
+    if age_days:
+        old = time.time() - age_days * 86400
+        os.utime(path, (old, old))
+    return path
+
+
+def turn(role, text, **extra):
+    rec = {"type": role, "message": {"content": [{"type": "text", "text": text}]}}
+    rec.update(extra)
+    return rec
+
+
+# --- digest ---------------------------------------------------------------
+
+
+def test_digest_extracts_identifying_fields(tmp_path):
+    path = write_session(
+        tmp_path, "-Users-eric-GitHub-thing", "abc",
+        [
+            turn("user", "start the fine tune", cwd="/Users/eric/GitHub/thing", gitBranch="main"),
+            {"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "name": "Bash", "input": {}}]}},
+            {"type": "custom-title", "customTitle": "Fine tune run"},
+            {"type": "last-prompt", "lastPrompt": "now evaluate the checkpoint"},
+            {"type": "queue-operation", "operation": "enqueue"},
+        ],
+    )
+    d = build_digest(path)
+    assert d.pending_prompts == 1
+    assert d.title == "Fine tune run"
+    assert d.first_prompt == "start the fine tune"
+    assert d.last_prompt == "now evaluate the checkpoint"
+    assert d.cwd == "/Users/eric/GitHub/thing"
+    assert d.git_branch == "main"
+    assert d.tools == ["Bash"]
+    assert d.user_turns == 1 and d.assistant_turns == 1
+
+
+def test_pending_prompts_is_a_ledger_balance_not_a_count(tmp_path):
+    """enqueue/dequeue/remove net out; a busy finished session has zero pending."""
+    records = [
+        {"type": "queue-operation", "operation": "enqueue"},
+        {"type": "queue-operation", "operation": "enqueue"},
+        {"type": "queue-operation", "operation": "dequeue"},
+        {"type": "queue-operation", "operation": "remove"},
+    ]
+    assert build_digest(write_session(tmp_path, "p", "settled", records)).pending_prompts == 0
+
+    records.append({"type": "queue-operation", "operation": "enqueue"})
+    assert build_digest(write_session(tmp_path, "p", "pending", records)).pending_prompts == 1
+
+
+def test_pending_prompts_counts_records_beyond_the_sampled_window(tmp_path):
+    """The balance needs a full scan — head/tail sampling would miss the middle."""
+    filler = [turn("user", f"turn {i}") for i in range(1200)]
+    records = (
+        [{"type": "queue-operation", "operation": "enqueue"}]
+        + filler
+        + [{"type": "queue-operation", "operation": "dequeue"}]
+    )
+    path = write_session(tmp_path, "p", "big", records)
+    assert build_digest(path).pending_prompts == 0
+
+
+def test_digest_counts_subagents_and_their_bytes(tmp_path):
+    path = write_session(tmp_path, "p", "parent", [turn("user", "go")])
+    sidecar = path.with_suffix("") / "subagents"
+    sidecar.mkdir(parents=True)
+    (sidecar / "agent-1.jsonl").write_text('{"type":"user"}\n')
+    (sidecar / "agent-2.jsonl").write_text('{"type":"user"}\n')
+    d = build_digest(path)
+    assert d.subagents == 2
+    assert d.size_bytes > path.stat().st_size
+
+
+def test_digest_survives_corrupt_lines(tmp_path):
+    path = tmp_path / "p" / "x.jsonl"
+    path.parent.mkdir()
+    path.write_text('{"type":"user","message":{"content":"hi"}}\nnot json at all\n{"bad\n')
+    d = build_digest(path)
+    assert d.user_turns == 1
+
+
+# --- rails ----------------------------------------------------------------
+
+
+def digest_for(tmp_path, **kw):
+    records = kw.pop("records", [turn("user", "a"), turn("user", "b"), turn("user", "c")])
+    age = kw.pop("age_days", 30)
+    path = write_session(tmp_path, kw.pop("project", "proj"), "sess", records, age_days=age)
+    d = build_digest(path)
+    for key, value in kw.items():
+        setattr(d, key, value)
+    return d
+
+
+def test_recent_sessions_are_always_kept(tmp_path):
+    d = digest_for(tmp_path, age_days=1)
+    assert rules.triage(d, days=3).decision == rules.KEEP
+
+
+def test_protected_path_beats_age(tmp_path):
+    d = digest_for(tmp_path, age_days=400, cwd="/Users/eric/GitHub/prove-TLA")
+    v = rules.triage(d, days=3)
+    assert v.decision == rules.KEEP and v.rule == "protected"
+
+
+def test_queued_work_is_kept(tmp_path):
+    d = digest_for(tmp_path, age_days=90, pending_prompts=12)
+    v = rules.triage(d, days=3)
+    assert v.decision == rules.KEEP and v.rule == "queued"
+
+
+def test_live_worktree_is_kept(tmp_path):
+    live = tmp_path / "wt"
+    live.mkdir()
+    d = digest_for(tmp_path, age_days=90, project="repo--claude-worktrees-abc", cwd=str(live))
+    assert rules.triage(d, days=3).rule == "live-worktree"
+
+
+def test_deleted_worktree_is_not_kept_by_that_rule(tmp_path):
+    d = digest_for(tmp_path, age_days=90, project="repo--claude-worktrees-abc",
+                   cwd=str(tmp_path / "gone"))
+    assert rules.triage(d, days=3).rule != "live-worktree"
+
+
+def test_trivial_session_archives_without_asking(tmp_path):
+    d = digest_for(tmp_path, age_days=90, records=[turn("user", "hi")])
+    v = rules.triage(d, days=3)
+    assert v.decision == rules.ARCHIVE and v.rule == "trivial"
+
+
+def test_substantial_old_session_defers_to_classifier(tmp_path):
+    d = digest_for(tmp_path, age_days=90, tools=["Bash", "Edit"])
+    assert rules.triage(d, days=3).decision == rules.ASK
+
+
+# --- plan -> apply -> restore round trip ----------------------------------
+
+
+def test_round_trip_archives_then_restores(tmp_path, capsys):
+    projects = tmp_path / "projects"
+    archive = tmp_path / "archive"
+    plan_file = tmp_path / "plan.json"
+
+    keep = write_session(projects, "live", "keepme", [turn("user", "recent")], age_days=0)
+    drop = write_session(projects, "old", "dropme", [turn("user", "hi")], age_days=90)
+
+    argv = ["--projects", str(projects), "--archive", str(archive)]
+    assert main(argv + ["plan", "--days", "3", "--no-classify", "--out", str(plan_file)]) == 0
+
+    plan = json.loads(plan_file.read_text())
+    assert plan["to_archive"] == 1
+    assert plan["moves"][0]["session_id"] == "dropme"
+
+    assert main(argv + ["apply", str(plan_file)]) == 0
+    assert not drop.exists(), "archived session should have left the live tree"
+    assert keep.exists(), "recent session must not be touched"
+    assert (archive / "old" / "dropme.jsonl").exists()
+
+    assert main(argv + ["restore"]) == 0
+    assert drop.exists(), "restore must put the transcript back where it came from"
+    assert archive_mod.read_manifest(archive) == []
+
+
+def test_subagents_travel_with_their_session(tmp_path):
+    """A session's subagent transcripts must never be split from their parent."""
+    projects, archive = tmp_path / "projects", tmp_path / "archive"
+    plan_file = tmp_path / "plan.json"
+    parent = write_session(projects, "old", "dropme", [turn("user", "hi")], age_days=90)
+    sidecar = parent.with_suffix("") / "subagents"
+    sidecar.mkdir(parents=True)
+    (sidecar / "agent-1.jsonl").write_text('{"type":"user"}\n')
+
+    argv = ["--projects", str(projects), "--archive", str(archive)]
+    main(argv + ["plan", "--days", "3", "--no-classify", "--out", str(plan_file)])
+    main(argv + ["apply", str(plan_file)])
+
+    assert not parent.with_suffix("").exists(), "sidecar left behind in the live tree"
+    assert (archive / "old" / "dropme" / "subagents" / "agent-1.jsonl").exists()
+
+    main(argv + ["restore"])
+    assert (sidecar / "agent-1.jsonl").exists(), "sidecar not restored with its session"
+
+
+def test_memory_directory_is_never_treated_as_a_session(tmp_path):
+    """<project>/memory/ holds persistent memory, not transcripts. Never touch it."""
+    projects = tmp_path / "projects"
+    mem = projects / "proj" / "memory"
+    mem.mkdir(parents=True)
+    (mem / "note.jsonl").write_text('{"type":"user"}\n')
+    write_session(projects, "proj", "real", [turn("user", "hi")], age_days=90)
+
+    from session_curator.digest import iter_digests
+    ids = [d.session_id for d in iter_digests(projects)]
+    assert ids == ["real"]
+
+
+def test_apply_dry_run_moves_nothing(tmp_path):
+    projects = tmp_path / "projects"
+    archive = tmp_path / "archive"
+    plan_file = tmp_path / "plan.json"
+    drop = write_session(projects, "old", "dropme", [turn("user", "hi")], age_days=90)
+
+    argv = ["--projects", str(projects), "--archive", str(archive)]
+    main(argv + ["plan", "--days", "3", "--no-classify", "--out", str(plan_file)])
+    main(argv + ["apply", str(plan_file), "--dry-run"])
+    assert drop.exists()
+
+
+def test_unclassified_ambiguous_sessions_are_kept_not_archived(tmp_path):
+    """--no-classify must never archive something the rails could not decide."""
+    projects = tmp_path / "projects"
+    plan_file = tmp_path / "plan.json"
+    write_session(
+        projects, "old", "ambiguous",
+        [turn("user", "a"), turn("user", "b"), turn("user", "c"),
+         {"type": "assistant", "message": {"content": [
+             {"type": "tool_use", "name": "Bash", "input": {}}]}}],
+        age_days=90,
+    )
+    main(["--projects", str(projects), "--archive", str(tmp_path / "a"),
+          "plan", "--days", "3", "--no-classify", "--out", str(plan_file)])
+    plan = json.loads(plan_file.read_text())
+    assert plan["to_archive"] == 0
+    assert plan["kept"][0]["rule"] == "skipped"
+
+
+def test_restore_targets_a_single_session(tmp_path):
+    projects, archive = tmp_path / "projects", tmp_path / "archive"
+    plan_file = tmp_path / "plan.json"
+    a = write_session(projects, "old", "aaaa1111", [turn("user", "hi")], age_days=90)
+    b = write_session(projects, "old", "bbbb2222", [turn("user", "hi")], age_days=90)
+
+    argv = ["--projects", str(projects), "--archive", str(archive)]
+    main(argv + ["plan", "--days", "3", "--no-classify", "--out", str(plan_file)])
+    main(argv + ["apply", str(plan_file)])
+    assert not a.exists() and not b.exists()
+
+    main(argv + ["restore", "--session", "aaaa"])
+    assert a.exists() and not b.exists()
+
+
+# --- doctor ---------------------------------------------------------------
+
+
+def test_doctor_flags_a_low_cleanup_period(tmp_path, monkeypatch, capsys):
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    (home / ".claude" / "settings.json").write_text(json.dumps({"cleanupPeriodDays": 3}))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    assert main(["doctor"]) == 1
+    assert "3650" in capsys.readouterr().out
+
+
+def test_doctor_passes_when_cleanup_is_disabled(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    (home / ".claude" / "settings.json").write_text(json.dumps({"cleanupPeriodDays": 3650}))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    assert main(["doctor"]) == 0
