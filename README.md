@@ -17,6 +17,21 @@ requirements, the undocumented on-disk format with commands to verify each claim
 decision rules, and the traps that were bugs first. Hand it to a fresh agent and rebuild
 the tool yourself.
 
+## Desktop sessions
+
+The desktop app keeps a second, separate session list, and archiving transcripts does not
+touch it. `session_curator.desktop` triages that store: it reads one JSON per session,
+joins each to its transcript, and reports why a session should be kept — an unanswered
+message, a turn that ends by asking the user something, edited files still showing in
+`git status`, or a live worktree holding work. Sessions with no reason to keep are the
+target list.
+
+It decides but does not act. Writing `isArchived` in those files does nothing while the
+app is running, so archiving goes through the app's own `archive_session` tool.
+[`docs/desktop-sessions.md`](docs/desktop-sessions.md) covers the store layout and that
+trap; [`scheduled-tasks/archive-stale-sessions.md`](scheduled-tasks/archive-stale-sessions.md)
+is a daily task that applies the age rule on its own.
+
 ## How a session gets decided
 
 Deterministic rules run first. They are cheap, they are auditable, and they settle most
