@@ -53,6 +53,17 @@ not reversible, and it is the only case worth a guard.
 worktree. Uncommitted changes and unpushed commits inside it are gone. Check both before
 archiving one, and skip it if either is present.
 
+Scope the unpushed check to the worktree's own HEAD:
+
+```sh
+git -C "$wt" log --oneline HEAD --not --remotes
+```
+
+`git log --branches --not --remotes` looks equivalent and is not: `--branches` walks every
+local branch in the repository, so a single unpushed branch anywhere pins every worktree
+that shares the repo. The `HEAD` form also handles a detached HEAD, which is how most
+agent worktrees are left.
+
 Everything else is a matter of convenience rather than safety, and `triage` reports it so a
 run can decide how conservative to be:
 

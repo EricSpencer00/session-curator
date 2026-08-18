@@ -160,13 +160,18 @@ def _worktree_holds_work(cwd: str) -> bool:
         return False
     if _dirty_paths(cwd):
         return True
+    # Only this worktree's own HEAD. `--branches` would scan every local branch in
+    # the repo, so one unpushed branch elsewhere would pin every worktree. Works for
+    # a detached HEAD too, which is how most agent worktrees are left.
     try:
         unpushed = subprocess.run(
-            ["git", "-C", cwd, "log", "--branches", "--not", "--remotes", "--oneline"],
+            ["git", "-C", cwd, "log", "--oneline", "HEAD", "--not", "--remotes"],
             capture_output=True, text=True, timeout=30,
         )
     except (OSError, subprocess.SubprocessError):
         return True  # can't prove it is safe, so keep it
+    if unpushed.returncode != 0:
+        return True
     return bool(unpushed.stdout.strip())
 
 

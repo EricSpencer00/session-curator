@@ -19,8 +19,9 @@ Print the target sessionIds, one per line, plus a count.
 
 STEP 3 — apply the worktree guard (this is the only exception to the 3-day rule).
 Archiving a session deletes its git worktree, which is destructive and not reversible. For any target whose `cwd` contains `/.claude/worktrees/`, check with Bash:
-    git -C "<cwd>" status --porcelain     # uncommitted changes?
-    git -C "<cwd>" log --branches --not --remotes --oneline   # unpushed commits?
+    git -C "<cwd>" status --porcelain              # uncommitted changes?
+    git -C "<cwd>" log --oneline HEAD --not --remotes   # unpushed commits?
+Use exactly that second form. `--branches` instead of `HEAD` walks every local branch in the repo, so one unpushed branch anywhere would pin every worktree sharing it; the `HEAD` form also handles a detached HEAD, which is how most agent worktrees are left.
 If the directory still exists AND has either uncommitted changes or unpushed commits, DROP it from the target list and note it. If the directory is missing, or is clean with nothing unpushed, keep it as a target. Non-worktree sessions need no git check at all — archiving those touches nothing on disk.
 
 STEP 4 — archive.
