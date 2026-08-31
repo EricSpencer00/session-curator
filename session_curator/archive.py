@@ -25,6 +25,7 @@ class Move:
     rule: str
     confidence: str
     archived_at: str
+    source_mtime: float = 0.0
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -32,6 +33,23 @@ class Move:
 
 def destination_for(source: Path, projects_root: Path, archive_root: Path) -> Path:
     return archive_root / source.relative_to(projects_root)
+
+
+def touched_since_plan(move: Move, planned_at: float | None) -> bool:
+    """True if the transcript changed after the plan recorded it.
+
+    A plan is a snapshot. A session that was idle when the plan was written can
+    resume before it is applied, and archiving it then pulls the transcript out
+    from under live work. `planned_at` is the fallback baseline for plans
+    written before moves carried an mtime.
+    """
+    baseline = move.source_mtime or planned_at
+    if not baseline:
+        return False
+    try:
+        return Path(move.source).stat().st_mtime > baseline
+    except OSError:
+        return False
 
 
 def apply_moves(moves: list[Move], archive_root: Path, dry_run: bool = False) -> list[Move]:

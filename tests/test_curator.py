@@ -277,3 +277,38 @@ def test_doctor_passes_when_cleanup_is_disabled(tmp_path, monkeypatch):
     (home / ".claude" / "settings.json").write_text(json.dumps({"cleanupPeriodDays": 3650}))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     assert main(["doctor"]) == 0
+
+
+def test_apply_skips_a_session_resumed_since_the_plan(tmp_path):
+    """A plan is a snapshot; work that restarted after it must not be archived."""
+    projects, archive = tmp_path / "projects", tmp_path / "archive"
+    plan_file = tmp_path / "plan.json"
+    resumed = write_session(projects, "old", "resumed", [turn("user", "hi")], age_days=90)
+    stale = write_session(projects, "old", "stale", [turn("user", "hi")], age_days=90)
+
+    argv = ["--projects", str(projects), "--archive", str(archive)]
+    main(argv + ["plan", "--days", "3", "--no-classify", "--out", str(plan_file)])
+    assert json.loads(plan_file.read_text())["to_archive"] == 2
+
+    os.utime(resumed, None)  # the session picked up again before apply ran
+    assert main(argv + ["apply", str(plan_file)]) == 0
+    assert resumed.exists(), "live transcript archived out from under the session"
+    assert not stale.exists()
+
+
+def test_apply_falls_back_to_the_plan_timestamp(tmp_path):
+    """Plans written before moves carried an mtime still get the re-check."""
+    projects, archive = tmp_path / "projects", tmp_path / "archive"
+    plan_file = tmp_path / "plan.json"
+    resumed = write_session(projects, "old", "resumed", [turn("user", "hi")], age_days=90)
+
+    argv = ["--projects", str(projects), "--archive", str(archive)]
+    main(argv + ["plan", "--days", "3", "--no-classify", "--out", str(plan_file)])
+    plan = json.loads(plan_file.read_text())
+    for move in plan["moves"]:
+        del move["source_mtime"]
+    plan_file.write_text(json.dumps(plan))
+
+    os.utime(resumed, None)
+    assert main(argv + ["apply", str(plan_file)]) == 0
+    assert resumed.exists()

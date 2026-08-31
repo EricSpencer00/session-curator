@@ -86,6 +86,7 @@ def cmd_plan(args) -> int:
             rule=verdict.rule,
             confidence=verdict.rule.split(":")[-1] if ":" in verdict.rule else "rule",
             archived_at=now,
+            source_mtime=digests[path].mtime,
         )
         for path, verdict in verdicts.items()
         if verdict.decision == rules.ARCHIVE
@@ -115,9 +116,28 @@ def cmd_plan(args) -> int:
     return 0
 
 
+def _plan_timestamp(plan: dict) -> float | None:
+    try:
+        return datetime.fromisoformat(plan["created_at"]).timestamp()
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 def cmd_apply(args) -> int:
     plan = json.loads(Path(args.plan).read_text())
-    moves = [Move(**m) for m in plan["moves"]]
+    planned_at = _plan_timestamp(plan)
+
+    moves, resumed = [], []
+    for raw in plan["moves"]:
+        move = Move(**raw)
+        target = resumed if archive_mod.touched_since_plan(move, planned_at) else moves
+        target.append(move)
+
+    if resumed:
+        print(f"skipping {len(resumed)} sessions worked on since the plan was written:")
+        for move in resumed[:20]:
+            print(f"  {move.project}/{move.session_id[:8]}")
+
     if not moves:
         print("nothing to archive")
         return 0
