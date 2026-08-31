@@ -25,6 +25,7 @@ class Move:
     rule: str
     confidence: str
     archived_at: str
+    source_mtime: float | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)

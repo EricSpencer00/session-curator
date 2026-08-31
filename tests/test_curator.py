@@ -314,3 +314,43 @@ def test_plan_is_quiet_when_the_cleanup_period_is_safe(tmp_path, monkeypatch, ca
     main(["--projects", str(projects), "--archive", str(tmp_path / "archive"),
           "plan", "--days", "3", "--no-classify", "--out", str(tmp_path / "plan.json")])
     assert "cleanupPeriodDays" not in capsys.readouterr().out
+
+
+# --- a plan goes stale ----------------------------------------------------
+
+
+def test_apply_skips_a_session_resumed_since_the_plan(tmp_path, capsys):
+    """The plan is a snapshot. A session that came back to life keeps its transcript."""
+    projects, archive = tmp_path / "projects", tmp_path / "archive"
+    plan_file = tmp_path / "plan.json"
+    drop = write_session(projects, "old", "dropme", [turn("user", "hi")], age_days=90)
+    other = write_session(projects, "old", "alsodrop", [turn("user", "hi")], age_days=90)
+
+    argv = ["--projects", str(projects), "--archive", str(archive)]
+    main(argv + ["plan", "--days", "3", "--no-classify", "--out", str(plan_file)])
+
+    drop.write_text(drop.read_text() + json.dumps(turn("user", "back to work")) + "\n")
+
+    assert main(argv + ["apply", str(plan_file)]) == 0
+    assert drop.exists(), "a resumed session must not be archived out from under the work"
+    assert not other.exists(), "the still-idle session should still be archived"
+    assert "touched since the plan" in capsys.readouterr().out
+
+
+def test_apply_falls_back_to_the_plan_timestamp_when_the_mtime_is_missing(tmp_path):
+    """Plans written before source_mtime existed still get the re-check."""
+    projects, archive = tmp_path / "projects", tmp_path / "archive"
+    plan_file = tmp_path / "plan.json"
+    drop = write_session(projects, "old", "dropme", [turn("user", "hi")], age_days=90)
+
+    argv = ["--projects", str(projects), "--archive", str(archive)]
+    main(argv + ["plan", "--days", "3", "--no-classify", "--out", str(plan_file)])
+    plan = json.loads(plan_file.read_text())
+    for move in plan["moves"]:
+        del move["source_mtime"]
+    plan_file.write_text(json.dumps(plan))
+
+    drop.write_text(drop.read_text() + json.dumps(turn("user", "back to work")) + "\n")
+
+    assert main(argv + ["apply", str(plan_file)]) == 0
+    assert drop.exists()

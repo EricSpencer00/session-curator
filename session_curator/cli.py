@@ -87,6 +87,7 @@ def cmd_plan(args) -> int:
             rule=verdict.rule,
             confidence=verdict.rule.split(":")[-1] if ":" in verdict.rule else "rule",
             archived_at=now,
+            source_mtime=digests[path].mtime,
         )
         for path, verdict in verdicts.items()
         if verdict.decision == rules.ARCHIVE
@@ -116,10 +117,42 @@ def cmd_plan(args) -> int:
     return 0
 
 
+def _resumed_since_plan(move: Move, planned_at: float | None) -> bool:
+    """True if the transcript was written to after the plan decided to archive it.
+
+    A plan is a snapshot. Between plan and apply the user can resume a session,
+    and archiving it then pulls a live transcript out from under the work. The
+    recorded mtime is the exact fact the decision rested on, so any change to it
+    means the decision no longer holds. Plans written before this field existed
+    fall back to the time the plan itself was written.
+    """
+    try:
+        mtime = Path(move.source).stat().st_mtime
+    except OSError:
+        return False
+    if move.source_mtime is not None:
+        return mtime > move.source_mtime
+    return planned_at is not None and mtime > planned_at
+
+
+def _planned_at(plan: dict) -> float | None:
+    try:
+        return datetime.fromisoformat(plan["created_at"]).timestamp()
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 def cmd_apply(args) -> int:
     _warn_about_cleanup()
     plan = json.loads(Path(args.plan).read_text())
-    moves = [Move(**m) for m in plan["moves"]]
+    planned_at = _planned_at(plan)
+    moves, resumed = [], []
+    for raw in plan["moves"]:
+        move = Move(**raw)
+        (resumed if _resumed_since_plan(move, planned_at) else moves).append(move)
+
+    for move in resumed:
+        print(f"skipping {move.project}/{move.session_id[:8]}: touched since the plan was written")
     if not moves:
         print("nothing to archive")
         return 0
