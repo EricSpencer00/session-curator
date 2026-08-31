@@ -201,6 +201,35 @@ def test_subagents_travel_with_their_session(tmp_path):
     assert (sidecar / "agent-1.jsonl").exists(), "sidecar not restored with its session"
 
 
+def test_manifest_records_each_move_as_it_happens(tmp_path, monkeypatch):
+    """A kill mid-loop must leave a manifest entry for everything already moved."""
+    projects, archive = tmp_path / "projects", tmp_path / "archive"
+    first = write_session(projects, "old", "one", [turn("user", "hi")])
+    second = write_session(projects, "old", "two", [turn("user", "hi")])
+    moves = [
+        archive_mod.Move(
+            session_id=p.stem, project="old", source=str(p),
+            destination=str(archive_mod.destination_for(p, projects, archive)),
+            reason="stale", rule="age", confidence="high", archived_at="now",
+        )
+        for p in (first, second)
+    ]
+
+    real_move = archive_mod.shutil.move
+
+    def die_on_second(src, dst):
+        if Path(src) == second:
+            raise KeyboardInterrupt
+        return real_move(src, dst)
+
+    monkeypatch.setattr(archive_mod.shutil, "move", die_on_second)
+    with pytest.raises(KeyboardInterrupt):
+        archive_mod.apply_moves(moves, archive)
+
+    recorded = [m.session_id for m in archive_mod.read_manifest(archive)]
+    assert recorded == ["one"], "moved file has no manifest record; restore cannot find it"
+
+
 def test_memory_directory_is_never_treated_as_a_session(tmp_path):
     """<project>/memory/ holds persistent memory, not transcripts. Never touch it."""
     projects = tmp_path / "projects"
