@@ -7,6 +7,7 @@ manifest so every move can be undone.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import time
 from dataclasses import dataclass, asdict
@@ -43,30 +44,31 @@ def apply_moves(moves: list[Move], archive_root: Path, dry_run: bool = False) ->
     orphaned children that no longer belong to anything.
     """
     archive_root.mkdir(parents=True, exist_ok=True)
+    if dry_run:
+        return [move for move in moves if Path(move.source).exists()]
+
     done: list[Move] = []
-    for move in moves:
-        source, dest = Path(move.source), Path(move.destination)
-        if not source.exists():
-            continue
-        if dry_run:
+    # Record each move in the manifest before the next one starts. A kill in
+    # the middle of the loop then leaves every archived file restorable.
+    with (archive_root / MANIFEST_NAME).open("a") as fh:
+        for move in moves:
+            source, dest = Path(move.source), Path(move.destination)
+            if not source.exists():
+                continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if dest.exists():
+                dest = dest.with_suffix(f".{int(time.time())}.jsonl")
+                move.destination = str(dest)
+            shutil.move(str(source), str(dest))
+            fh.write(json.dumps(move.to_dict()) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+
+            sidecar = source.with_suffix("")
+            if sidecar.is_dir():
+                sidecar_dest = dest.with_suffix("")
+                shutil.move(str(sidecar), str(sidecar_dest))
             done.append(move)
-            continue
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        if dest.exists():
-            dest = dest.with_suffix(f".{int(time.time())}.jsonl")
-            move.destination = str(dest)
-        shutil.move(str(source), str(dest))
-
-        sidecar = source.with_suffix("")
-        if sidecar.is_dir():
-            sidecar_dest = dest.with_suffix("")
-            shutil.move(str(sidecar), str(sidecar_dest))
-        done.append(move)
-
-    if done and not dry_run:
-        with (archive_root / MANIFEST_NAME).open("a") as fh:
-            for move in done:
-                fh.write(json.dumps(move.to_dict()) + "\n")
     return done
 
 

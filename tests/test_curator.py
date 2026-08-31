@@ -264,6 +264,36 @@ def test_restore_targets_a_single_session(tmp_path):
     assert b.exists()
 
 
+def test_manifest_records_each_move_as_it_happens(tmp_path, monkeypatch):
+    """A crash mid-loop must not leave archived files without a ledger entry."""
+    projects, archive = tmp_path / "projects", tmp_path / "archive"
+    a = write_session(projects, "old", "aaaa1111", [turn("user", "hi")], age_days=90)
+    b = write_session(projects, "old", "bbbb2222", [turn("user", "hi")], age_days=90)
+
+    moves = [
+        archive_mod.Move(
+            session_id=path.stem, project="old", source=str(path),
+            destination=str(archive / "old" / path.name),
+            reason="old", rule="age", confidence="high", archived_at="now",
+        )
+        for path in (a, b)
+    ]
+
+    real_move = archive_mod.shutil.move
+
+    def move_then_die(src, dst):
+        if "bbbb2222" in str(src):
+            raise KeyboardInterrupt
+        return real_move(src, dst)
+
+    monkeypatch.setattr(archive_mod.shutil, "move", move_then_die)
+    with pytest.raises(KeyboardInterrupt):
+        archive_mod.apply_moves(moves, archive)
+
+    assert not a.exists() and b.exists()
+    assert [m.session_id for m in archive_mod.read_manifest(archive)] == ["aaaa1111"]
+
+
 # --- doctor ---------------------------------------------------------------
 
 
