@@ -264,6 +264,28 @@ def test_restore_targets_a_single_session(tmp_path):
     assert b.exists()
 
 
+def test_manifest_survives_a_crash_during_restore(tmp_path, monkeypatch):
+    """A kill while rewriting the ledger must not lose the other entries."""
+    projects, archive = tmp_path / "projects", tmp_path / "archive"
+    plan_file = tmp_path / "plan.json"
+    write_session(projects, "old", "aaaa1111", [turn("user", "hi")], age_days=90)
+    write_session(projects, "old", "bbbb2222", [turn("user", "hi")], age_days=90)
+
+    argv = ["--projects", str(projects), "--archive", str(archive)]
+    main(argv + ["plan", "--days", "3", "--no-classify", "--out", str(plan_file)])
+    main(argv + ["apply", str(plan_file)])
+
+    def die(src, dst):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(archive_mod.os, "replace", die)
+    with pytest.raises(KeyboardInterrupt):
+        archive_mod.restore(archive, session_id="aaaa")
+
+    assert sorted(m.session_id for m in archive_mod.read_manifest(archive)) == [
+        "aaaa1111", "bbbb2222"]
+
+
 def test_manifest_records_each_move_as_it_happens(tmp_path, monkeypatch):
     """A crash mid-loop must not leave archived files without a ledger entry."""
     projects, archive = tmp_path / "projects", tmp_path / "archive"

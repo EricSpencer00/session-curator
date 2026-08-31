@@ -105,8 +105,22 @@ def restore(archive_root: Path, session_id: str | None = None, dry_run: bool = F
 
     if restored and not dry_run:
         remaining = [m for m in entries if m not in restored]  # every entry, not just the wanted ones
-        path = archive_root / MANIFEST_NAME
-        with path.open("w") as fh:
-            for move in remaining:
-                fh.write(json.dumps(move.to_dict()) + "\n")
+        write_manifest(archive_root, remaining)
     return restored
+
+
+def write_manifest(archive_root: Path, entries: list[Move]) -> None:
+    """Replace the manifest with these entries, in one step.
+
+    The new manifest goes to a temp file in the same directory, then renames
+    over the old one. A kill at any point leaves either the old manifest or the
+    new one — never a truncated file.
+    """
+    path = archive_root / MANIFEST_NAME
+    tmp = path.with_suffix(".jsonl.tmp")
+    with tmp.open("w") as fh:
+        for move in entries:
+            fh.write(json.dumps(move.to_dict()) + "\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
