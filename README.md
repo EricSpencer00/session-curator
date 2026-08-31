@@ -84,7 +84,8 @@ retiring sessions:
 { "cleanupPeriodDays": 3650 }
 ```
 
-`session-curator doctor` checks this and fails if the two would collide.
+`session-curator doctor` checks this and fails if the two would collide. `plan` and
+`apply` print the same warning, so you see it without running `doctor`.
 
 ## What a session actually is
 

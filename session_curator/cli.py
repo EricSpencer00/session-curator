@@ -41,6 +41,7 @@ def _scan(projects_root: Path, days: int) -> tuple[list[tuple[Digest, rules.Verd
 
 
 def cmd_plan(args) -> int:
+    _warn_about_cleanup()
     projects_root = Path(args.projects)
     decided, ambiguous = _scan(projects_root, args.days)
 
@@ -116,6 +117,7 @@ def cmd_plan(args) -> int:
 
 
 def cmd_apply(args) -> int:
+    _warn_about_cleanup()
     plan = json.loads(Path(args.plan).read_text())
     moves = [Move(**m) for m in plan["moves"]]
     if not moves:
@@ -182,26 +184,43 @@ def cmd_estimate(args) -> int:
     return 0
 
 
-def cmd_doctor(args) -> int:
-    """Check that the built-in cleanup will not race this tool."""
+def _check_cleanup() -> tuple[int | None, list[str]]:
+    """The configured cleanupPeriodDays, and the lines to print if it races this tool."""
     settings = Path.home() / ".claude" / "settings.json"
     period = None
     if settings.exists():
         try:
             period = json.loads(settings.read_text()).get("cleanupPeriodDays")
         except json.JSONDecodeError:
-            print(f"! could not parse {settings}")
-            return 1
+            return None, [f"! could not parse {settings}"]
 
     if period is None:
-        print("! cleanupPeriodDays is unset, so Claude Code DELETES transcripts after 30 days.")
-        print("  That deletes sessions this tool would have kept. Set it high:")
-        print('    "cleanupPeriodDays": 3650')
-        return 1
+        return None, [
+            "! cleanupPeriodDays is unset, so Claude Code DELETES transcripts after 30 days.",
+            "  That deletes sessions this tool would have kept. Set it high:",
+            '    "cleanupPeriodDays": 3650',
+        ]
     if period < 365:
-        print(f"! cleanupPeriodDays is {period} — the built-in cleanup deletes transcripts")
-        print("  older than that, including ones this tool classified as keep. Set it high:")
-        print('    "cleanupPeriodDays": 3650')
+        return period, [
+            f"! cleanupPeriodDays is {period} — the built-in cleanup deletes transcripts",
+            "  older than that, including ones this tool classified as keep. Set it high:",
+            '    "cleanupPeriodDays": 3650',
+        ]
+    return period, []
+
+
+def _warn_about_cleanup() -> None:
+    """Print the doctor warning, so plan and apply do not need a separate doctor run."""
+    for line in _check_cleanup()[1]:
+        print(line)
+
+
+def cmd_doctor(args) -> int:
+    """Check that the built-in cleanup will not race this tool."""
+    period, warning = _check_cleanup()
+    for line in warning:
+        print(line)
+    if warning:
         return 1
     print(f"ok: cleanupPeriodDays is {period}; the built-in deleter will not race this tool")
     return 0

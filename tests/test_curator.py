@@ -282,3 +282,35 @@ def test_doctor_passes_when_cleanup_is_disabled(tmp_path, monkeypatch):
     (home / ".claude" / "settings.json").write_text(json.dumps({"cleanupPeriodDays": 3650}))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     assert main(["doctor"]) == 0
+
+
+def test_plan_and_apply_warn_about_a_low_cleanup_period(tmp_path, monkeypatch, capsys):
+    """A user who never runs doctor still gets the warning before the cleanup races us."""
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    (home / ".claude" / "settings.json").write_text(json.dumps({"cleanupPeriodDays": 30}))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+
+    projects = tmp_path / "projects"
+    plan_file = tmp_path / "plan.json"
+    write_session(projects, "old", "dropme", [turn("user", "hi")], age_days=90)
+
+    argv = ["--projects", str(projects), "--archive", str(tmp_path / "archive")]
+    main(argv + ["plan", "--days", "3", "--no-classify", "--out", str(plan_file)])
+    assert "cleanupPeriodDays is 30" in capsys.readouterr().out
+
+    main(argv + ["apply", str(plan_file), "--dry-run"])
+    assert "cleanupPeriodDays is 30" in capsys.readouterr().out
+
+
+def test_plan_is_quiet_when_the_cleanup_period_is_safe(tmp_path, monkeypatch, capsys):
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    (home / ".claude" / "settings.json").write_text(json.dumps({"cleanupPeriodDays": 3650}))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+
+    projects = tmp_path / "projects"
+    write_session(projects, "old", "dropme", [turn("user", "hi")], age_days=90)
+    main(["--projects", str(projects), "--archive", str(tmp_path / "archive"),
+          "plan", "--days", "3", "--no-classify", "--out", str(tmp_path / "plan.json")])
+    assert "cleanupPeriodDays" not in capsys.readouterr().out
