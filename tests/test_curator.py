@@ -258,6 +258,11 @@ def test_restore_targets_a_single_session(tmp_path):
     main(argv + ["restore", "--session", "aaaa"])
     assert a.exists() and not b.exists()
 
+    left = archive_mod.read_manifest(archive)
+    assert [m.session_id for m in left] == ["bbbb2222"], "restoring one session dropped the other's ledger entry"
+    main(argv + ["restore", "--session", "bbbb"])
+    assert b.exists()
+
 
 # --- doctor ---------------------------------------------------------------
 

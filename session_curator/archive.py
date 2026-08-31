@@ -83,11 +83,12 @@ def read_manifest(archive_root: Path) -> list[Move]:
 def restore(archive_root: Path, session_id: str | None = None, dry_run: bool = False) -> list[Move]:
     """Move archived transcripts back to where they came from."""
     entries = read_manifest(archive_root)
+    wanted = entries
     if session_id:
-        entries = [m for m in entries if m.session_id.startswith(session_id)]
+        wanted = [m for m in entries if m.session_id.startswith(session_id)]
 
     restored = []
-    for move in entries:
+    for move in wanted:
         dest, source = Path(move.destination), Path(move.source)
         if not dest.exists():
             continue
@@ -100,7 +101,7 @@ def restore(archive_root: Path, session_id: str | None = None, dry_run: bool = F
         restored.append(move)
 
     if restored and not dry_run:
-        remaining = [m for m in entries if m not in restored]
+        remaining = [m for m in entries if m not in restored]  # every entry, not just the wanted ones
         path = archive_root / MANIFEST_NAME
         with path.open("w") as fh:
             for move in remaining:
