@@ -277,3 +277,33 @@ def test_doctor_passes_when_cleanup_is_disabled(tmp_path, monkeypatch):
     (home / ".claude" / "settings.json").write_text(json.dumps({"cleanupPeriodDays": 3650}))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     assert main(["doctor"]) == 0
+
+
+def test_plan_warns_about_a_low_cleanup_period(tmp_path, monkeypatch, capsys):
+    home, projects = tmp_path / "home", tmp_path / "projects"
+    settings = home / ".claude" / "settings.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text(json.dumps({"cleanupPeriodDays": 3}))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    write_session(projects, "old", "aaaa1111", [turn("user", "hi")], age_days=90)
+
+    argv = ["--projects", str(projects), "--archive", str(tmp_path / "archive"),
+            "plan", "--days", "3", "--no-classify", "--out", str(tmp_path / "plan.json")]
+    main(argv)
+    assert "cleanupPeriodDays is 3" in capsys.readouterr().out
+
+    settings.write_text(json.dumps({"cleanupPeriodDays": 3650}))
+    main(argv)
+    assert "!" not in capsys.readouterr().out
+
+
+def test_apply_warns_about_a_low_cleanup_period(tmp_path, monkeypatch, capsys):
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    (home / ".claude" / "settings.json").write_text(json.dumps({"cleanupPeriodDays": 3}))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    plan_file = tmp_path / "plan.json"
+    plan_file.write_text(json.dumps({"archive_root": str(tmp_path / "archive"), "moves": []}))
+
+    main(["apply", str(plan_file)])
+    assert "cleanupPeriodDays is 3" in capsys.readouterr().out

@@ -269,8 +269,9 @@ the classifier exists to spare. The correct configuration is to disable it in pr
 { "cleanupPeriodDays": 3650 }
 ```
 
-`doctor` must check this and exit non-zero when unset or below roughly a year. Surface
-this before any archiving workflow, not as a footnote.
+`doctor` must check this and exit non-zero when unset or below roughly a year. `plan` and
+`apply` must print the same warning, because a user who never runs `doctor` gets no other
+notice before the deleter races the archiver.
 
 ---
 
@@ -291,6 +292,7 @@ The traps worth pinning, each of which was a real bug:
 - `restore --session <prefix>` restores exactly one session.
 - Full plan → apply → restore round trip returns the tree to its original state.
 - `doctor` fails on a low `cleanupPeriodDays` and passes on a high one.
+- `plan` and `apply` warn on a low `cleanupPeriodDays` and stay quiet on a high one.
 
 Test the command layer, not just the rule functions. A green rules suite is not evidence
 the tool works — every bug found while building this was in the layer between the rules
