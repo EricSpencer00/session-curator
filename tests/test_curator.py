@@ -258,6 +258,10 @@ def test_restore_targets_a_single_session(tmp_path):
     main(argv + ["restore", "--session", "aaaa"])
     assert a.exists() and not b.exists()
 
+    # The untouched session stays archived, so its manifest entry must remain.
+    left = archive_mod.read_manifest(archive)
+    assert [m.session_id for m in left] == ["bbbb2222"]
+
 
 # --- doctor ---------------------------------------------------------------
 
