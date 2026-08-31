@@ -7,6 +7,7 @@ manifest so every move can be undone.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import time
 from dataclasses import dataclass, asdict
@@ -102,7 +103,11 @@ def restore(archive_root: Path, session_id: str | None = None, dry_run: bool = F
     if restored and not dry_run:
         remaining = [m for m in entries if m not in restored]
         path = archive_root / MANIFEST_NAME
-        with path.open("w") as fh:
+        tmp = path.with_name(MANIFEST_NAME + ".tmp")
+        with tmp.open("w") as fh:
             for move in remaining:
                 fh.write(json.dumps(move.to_dict()) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
     return restored
