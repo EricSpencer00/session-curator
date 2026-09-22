@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import archive as archive_mod
+from . import desktop
 from . import rules
 from .archive import Move
 from .classify import classify_batch, classify_sync, estimate_tokens
@@ -18,6 +19,7 @@ from .digest import Digest, iter_digests
 DEFAULT_PROJECTS = Path.home() / ".claude" / "projects"
 DEFAULT_ARCHIVE = Path.home() / ".claude" / "projects-archive"
 DEFAULT_PLAN = Path.home() / ".claude" / "session-curator-plan.json"
+DEFAULT_DESKTOP_PLAN = Path.home() / ".claude" / "desktop-session-curator-plan.json"
 DEFAULT_DAYS = 3
 
 
@@ -259,6 +261,22 @@ def cmd_doctor(args) -> int:
     return 0
 
 
+def cmd_desktop_plan(args) -> int:
+    sessions = desktop.load_store(
+        Path(args.store), Path(args.transcripts)
+    )
+    plan = desktop.build_plan(sessions, min_idle_days=args.days)
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(plan, indent=2) + "\n")
+    print(
+        f"scanned {plan['total_scanned']} desktop sessions: "
+        f"{len(plan['kept'])} kept, {plan['to_archive']} archive targets"
+    )
+    print(f"wrote {out}")
+    return 0
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="session-curator", description=__doc__)
     parser.add_argument("--projects", default=str(DEFAULT_PROJECTS))
@@ -291,6 +309,16 @@ def main(argv=None) -> int:
 
     p = sub.add_parser("doctor", help="check the built-in cleanup will not delete kept sessions")
     p.set_defaults(func=cmd_doctor)
+
+    p = sub.add_parser(
+        "desktop-plan",
+        help="write a reviewable plan for stale Claude desktop sessions",
+    )
+    p.add_argument("--days", type=float, default=float(DEFAULT_DAYS))
+    p.add_argument("--store", default=str(desktop.STORE))
+    p.add_argument("--transcripts", default=str(desktop.PROJECTS))
+    p.add_argument("--out", default=str(DEFAULT_DESKTOP_PLAN))
+    p.set_defaults(func=cmd_desktop_plan)
 
     args = parser.parse_args(argv)
     return args.func(args)

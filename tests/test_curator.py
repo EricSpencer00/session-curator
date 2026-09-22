@@ -1,11 +1,13 @@
 import json
 import os
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
 from session_curator import archive as archive_mod
+from session_curator import desktop
 from session_curator import rules
 from session_curator.cli import main
 from session_curator.digest import build_digest
@@ -26,6 +28,50 @@ def turn(role, text, **extra):
     rec = {"type": role, "message": {"content": [{"type": "text", "text": text}]}}
     rec.update(extra)
     return rec
+
+
+def write_desktop_entry(
+    root: Path,
+    session_id: str,
+    *,
+    now: float,
+    age_days: float | None,
+    cwd: str = "",
+    title: str = "",
+    cli_session_id: str | None = None,
+    turns: int = 1,
+    is_running: bool = False,
+):
+    path = root / "workspace" / "profile" / f"local_{session_id}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    raw = {
+        "sessionId": session_id,
+        "cwd": cwd,
+        "title": title,
+        "completedTurns": turns,
+        "isRunning": is_running,
+    }
+    if cli_session_id is not None:
+        raw["cliSessionId"] = cli_session_id
+    if age_days is not None:
+        raw["lastActivityAt"] = (now - age_days * 86400) * 1000
+    path.write_text(json.dumps(raw) + "\n")
+    return path
+
+
+def desktop_tool_turn(name: str, file_path: str):
+    return {
+        "type": "assistant",
+        "message": {
+            "content": [
+                {
+                    "type": "tool_use",
+                    "name": name,
+                    "input": {"file_path": file_path},
+                }
+            ]
+        },
+    }
 
 
 # --- digest ---------------------------------------------------------------
@@ -366,6 +412,128 @@ def test_plan_is_quiet_when_the_cleanup_period_is_safe(tmp_path, monkeypatch, ca
     main(["--projects", str(projects), "--archive", str(tmp_path / "archive"),
           "plan", "--days", "3", "--no-classify", "--out", str(tmp_path / "plan.json")])
     assert "cleanupPeriodDays" not in capsys.readouterr().out
+
+
+# --- desktop plan ---------------------------------------------------------
+
+
+def test_desktop_plan_writes_targets_and_keep_reasons(tmp_path, monkeypatch, capsys):
+    now = 1_800_000_000.0
+    store = tmp_path / "desktop-store"
+    projects = tmp_path / "projects"
+    out = tmp_path / "nested" / "desktop-plan.json"
+    dirty_cwd = str(tmp_path / "repo")
+    worktree_cwd = tmp_path / "repo" / ".claude" / "worktrees" / "branch"
+    worktree_cwd.mkdir(parents=True)
+    dirty_file = Path(dirty_cwd) / "draft.py"
+
+    write_desktop_entry(store, "target", now=now, age_days=10, title="Archive me")
+    write_desktop_entry(
+        store, "recent", now=now, age_days=1, cli_session_id="recent-cli"
+    )
+    write_session(projects, "encoded", "recent-cli", [turn("user", "hello")])
+    write_desktop_entry(
+        store, "unanswered", now=now, age_days=10, cli_session_id="unanswered-cli"
+    )
+    write_session(projects, "encoded", "unanswered-cli", [turn("user", "continue")])
+    write_desktop_entry(
+        store,
+        "dirty",
+        now=now,
+        age_days=10,
+        cwd=dirty_cwd,
+        cli_session_id="dirty-cli",
+    )
+    write_session(
+        projects,
+        "encoded",
+        "dirty-cli",
+        [desktop_tool_turn("Edit", str(dirty_file))],
+    )
+    write_desktop_entry(
+        store,
+        "worktree",
+        now=now,
+        age_days=10,
+        cwd=str(worktree_cwd),
+        cli_session_id="worktree-cli",
+    )
+    write_session(projects, "encoded", "worktree-cli", [turn("user", "work")])
+    write_desktop_entry(
+        store,
+        "running",
+        now=now,
+        age_days=10,
+        cli_session_id="running-cli",
+        is_running=True,
+    )
+    write_session(projects, "encoded", "running-cli", [turn("user", "work")])
+    snapshot = {
+        path: path.read_bytes()
+        for path in store.rglob("*.json")
+    }
+
+    monkeypatch.setattr(
+        desktop,
+        "_dirty_paths",
+        lambda cwd: {str(dirty_file)} if cwd == dirty_cwd else set(),
+    )
+    monkeypatch.setattr(
+        desktop,
+        "_worktree_holds_work",
+        lambda cwd: cwd == str(worktree_cwd),
+    )
+    monkeypatch.setattr(desktop.time, "time", lambda: now)
+
+    assert main([
+        "desktop-plan",
+        "--store", str(store),
+        "--transcripts", str(projects),
+        "--days", "3",
+        "--out", str(out),
+    ]) == 0
+
+    plan = json.loads(out.read_text())
+    assert plan["total_scanned"] == 6
+    assert plan["to_archive"] == 1
+    assert [item["session_id"] for item in plan["targets"]] == ["target"]
+    kept = {item["session_id"]: item["reasons"] for item in plan["kept"]}
+    assert "recently active" in kept["recent"]
+    assert "ends on an unanswered message" in kept["unanswered"]
+    assert "edited files are still uncommitted" in kept["dirty"]
+    assert "worktree holds uncommitted or unpushed work" in kept["worktree"]
+    assert "currently running" in kept["running"]
+    assert all(path.read_bytes() == contents for path, contents in snapshot.items())
+    assert "1 archive targets" in capsys.readouterr().out
+
+
+def test_desktop_plan_keeps_missing_activity_timestamp(tmp_path):
+    now = 1_800_000_000.0
+    store = tmp_path / "desktop-store"
+    entry = write_desktop_entry(store, "unknown", now=now, age_days=None)
+
+    sessions = desktop.load_store(store, tmp_path / "projects", now=now)
+    plan = desktop.build_plan(sessions, min_idle_days=3, created_at="fixed")
+
+    assert entry.exists()
+    assert plan["to_archive"] == 0
+    assert plan["kept"][0]["reasons"] == ["last activity is unavailable"]
+    assert plan["created_at"] == "fixed"
+
+
+def test_desktop_store_accepts_iso_activity_timestamps(tmp_path):
+    now = 1_800_000_000.0
+    store = tmp_path / "desktop-store"
+    entry = write_desktop_entry(store, "iso", now=now, age_days=None)
+    raw = json.loads(entry.read_text())
+    raw["lastActivityAt"] = datetime.fromtimestamp(
+        now - 4 * 86400, tz=timezone.utc
+    ).isoformat()
+    entry.write_text(json.dumps(raw))
+
+    sessions = desktop.load_store(store, tmp_path / "projects", now=now)
+
+    assert sessions[0].idle_days == pytest.approx(4.0)
 
 
 # --- a plan goes stale ----------------------------------------------------

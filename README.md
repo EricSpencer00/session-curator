@@ -32,6 +32,16 @@ app is running, so archiving goes through the app's own `archive_session` tool.
 trap; [`scheduled-tasks/archive-stale-sessions.md`](scheduled-tasks/archive-stale-sessions.md)
 is a daily task that applies the age rule on its own.
 
+For a reviewable, read-only target list from the command line, run:
+
+```bash
+session-curator desktop-plan --days 3 --out ~/.claude/desktop-session-curator-plan.json
+```
+
+The plan records each archive target and every reason a session was kept. It never edits
+the desktop store or transcripts; use the app's `archive_session` tool for the target
+`session_id` values after reviewing the plan.
+
 ## How a session gets decided
 
 Deterministic rules run first. They are cheap, they are auditable, and they settle most

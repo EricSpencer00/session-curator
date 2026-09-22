@@ -17,6 +17,7 @@ import re
 import subprocess
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 
 STORE = Path.home() / "Library/Application Support/Claude/claude-code-sessions"
@@ -44,9 +45,10 @@ class Session:
     cli_session_id: str | None
     cwd: str
     title: str
-    idle_days: float
+    idle_days: float | None
     turns: int
     transcript: Path | None
+    is_running: bool = False
     edited: set[str] = field(default_factory=set)
     last_role: str | None = None
     last_text: str = ""
@@ -62,36 +64,77 @@ class Session:
         return self.transcript is None
 
 
-def load_store(store: Path = STORE) -> list[Session]:
-    now = time.time()
+def _activity_timestamp(value) -> float | None:
+    """Parse the numeric and ISO-8601 timestamps used by desktop stores."""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        value = float(value)
+        return value / 1000 if value > 10_000_000_000 else value
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    try:
+        numeric = float(text)
+    except ValueError:
+        numeric = None
+    if numeric is not None:
+        return numeric / 1000 if numeric > 10_000_000_000 else numeric
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.timestamp()
+
+
+def load_store(
+    store: Path | None = None,
+    projects: Path | None = None,
+    now: float | None = None,
+) -> list[Session]:
+    """Load active desktop entries and join them to their transcript, if present."""
+    store = STORE if store is None else Path(store)
+    projects = PROJECTS if projects is None else Path(projects)
+    now = time.time() if now is None else now
     out = []
     for path in sorted(store.glob("*/*/local_*.json")):
         try:
             raw = json.loads(path.read_text())
         except (OSError, ValueError):
             continue
+        if not isinstance(raw, dict):
+            continue
         if raw.get("isArchived"):
             continue
         cli = raw.get("cliSessionId")
+        activity = _activity_timestamp(raw.get("lastActivityAt"))
         out.append(
             Session(
                 session_id=raw.get("sessionId", path.stem),
                 cli_session_id=cli,
                 cwd=raw.get("cwd", ""),
                 title=raw.get("title") or "",
-                idle_days=(now - raw.get("lastActivityAt", 0) / 1000) / 86400,
+                idle_days=None if activity is None else (now - activity) / 86400,
                 turns=raw.get("completedTurns", 0),
-                transcript=_find_transcript(cli),
+                transcript=_find_transcript(cli, projects),
+                is_running=raw.get("isRunning") is True,
             )
         )
     return out
 
 
-def _find_transcript(cli_session_id: str | None) -> Path | None:
+def _find_transcript(cli_session_id: str | None, projects: Path) -> Path | None:
     if not cli_session_id:
         return None
-    hits = list(PROJECTS.glob(f"*/{cli_session_id}.jsonl"))
-    return hits[0] if hits else None
+    if not projects.is_dir():
+        return None
+    for project in sorted(projects.iterdir()):
+        candidate = project / f"{cli_session_id}.jsonl"
+        if candidate.is_file():
+            return candidate
+    return None
 
 
 def read_tail(session: Session) -> None:
@@ -187,9 +230,15 @@ def triage(sessions: list[Session], min_idle_days: float = 3.0) -> list[Session]
     """Annotate each session with reasons to keep it. No reasons means archive."""
     dirty_cache: dict[str, set[str]] = {}
     for session in sessions:
+        session.reasons.clear()
+        session.edited.clear()
         read_tail(session)
         reasons = session.reasons
-        if session.idle_days < min_idle_days:
+        if session.is_running:
+            reasons.append("currently running")
+        elif session.idle_days is None:
+            reasons.append("last activity is unavailable")
+        elif session.idle_days < min_idle_days:
             reasons.append("recently active")
         if session.is_worktree and _worktree_holds_work(session.cwd):
             reasons.append("worktree holds uncommitted or unpushed work")
@@ -208,3 +257,40 @@ def triage(sessions: list[Session], min_idle_days: float = 3.0) -> list[Session]
         if UNFINISHED.search(tail):
             reasons.append("ends flagging an unfinished step")
     return sessions
+
+
+def _record(session: Session) -> dict:
+    return {
+        "session_id": session.session_id,
+        "cli_session_id": session.cli_session_id,
+        "title": session.title,
+        "cwd": session.cwd,
+        "idle_days": None if session.idle_days is None else round(session.idle_days, 3),
+        "turns": session.turns,
+        "is_running": session.is_running,
+        "transcript": str(session.transcript) if session.transcript else None,
+        "reasons": list(session.reasons),
+    }
+
+
+def build_plan(
+    sessions: list[Session],
+    min_idle_days: float = 3.0,
+    created_at: str | None = None,
+) -> dict:
+    """Build a stable, reviewable plan without changing the desktop store."""
+    if min_idle_days < 0:
+        raise ValueError("min_idle_days must be non-negative")
+    triage(sessions, min_idle_days=min_idle_days)
+    ordered = sorted(sessions, key=lambda session: session.session_id)
+    targets = [session for session in ordered if not session.reasons]
+    kept = [session for session in ordered if session.reasons]
+    return {
+        "schema_version": 1,
+        "created_at": created_at or datetime.now(timezone.utc).isoformat(),
+        "idle_days": min_idle_days,
+        "total_scanned": len(ordered),
+        "to_archive": len(targets),
+        "targets": [_record(session) for session in targets],
+        "kept": [_record(session) for session in kept],
+    }
